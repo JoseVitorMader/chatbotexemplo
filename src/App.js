@@ -1,25 +1,34 @@
-import logo from './logo.svg';
+import React, { useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import Sidebar    from './components/Sidebar';
+import Dashboard  from './pages/Dashboard';
+import FlowEditor from './pages/FlowEditor';
+import History    from './pages/History';
+import Settings   from './pages/Settings';
+import socket     from './socket';
 import './App.css';
 
-function App() {
+export default function App() {
+  const [status, setStatus] = useState('disconnected');
+
+  useEffect(() => {
+    socket.on('connection-status', (s) => setStatus(s.status));
+    return () => socket.off('connection-status');
+  }, []);
+
   return (
-    <div className="App">
-      <header className="App-header">
-        <img src={logo} className="App-logo" alt="logo" />
-        <p>
-          Edit <code>src/App.js</code> and save to reload.
-        </p>
-        <a
-          className="App-link"
-          href="https://reactjs.org"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Learn React
-        </a>
-      </header>
-    </div>
+    <BrowserRouter>
+      <div className="app-shell">
+        <Sidebar status={status} />
+        <main className="app-content">
+          <Routes>
+            <Route path="/"          element={<Dashboard />} />
+            <Route path="/fluxo"     element={<FlowEditor />} />
+            <Route path="/historico" element={<History />} />
+            <Route path="/settings"  element={<Settings />} />
+          </Routes>
+        </main>
+      </div>
+    </BrowserRouter>
   );
 }
-
-export default App;
