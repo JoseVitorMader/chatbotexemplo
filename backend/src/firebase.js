@@ -1,38 +1,48 @@
-import { initializeApp, cert, getApps } from 'firebase-admin/app';
-import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { initializeApp, getApps } from 'firebase/app';
+import {
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  setDoc,
+  getDocs,
+  query,
+  orderBy,
+  limit,
+  arrayUnion,
+  updateDoc,
+} from 'firebase/firestore';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
 // ─── Inicialização ────────────────────────────────────────
-let db;
+const firebaseConfig = {
+  apiKey:            process.env.FIREBASE_API_KEY,
+  authDomain:        process.env.FIREBASE_AUTH_DOMAIN,
+  projectId:         process.env.FIREBASE_PROJECT_ID,
+  storageBucket:     process.env.FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID,
+  appId:             process.env.FIREBASE_APP_ID,
+};
 
-function initFirebase() {
-  if (getApps().length > 0) return getFirestore();
+const firebaseApp = getApps().length === 0
+  ? initializeApp(firebaseConfig)
+  : getApps()[0];
 
-  const app = initializeApp({
-    credential: cert({
-      projectId: process.env.FIREBASE_PROJECT_ID,
-      privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-      clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-    }),
-  });
-
-  return getFirestore(app);
-}
-
-db = initFirebase();
+const db = getFirestore(firebaseApp);
 
 // ─── FLOW ─────────────────────────────────────────────────
 
 export async function getFlow() {
   try {
-    const doc = await db.collection('chatbot').doc('flow').get();
-    if (!doc.exists) {
+    const ref = doc(db, 'chatbot', 'flow');
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
       await seedDefaultFlow();
-      return (await db.collection('chatbot').doc('flow').get()).data();
+      return (await getDoc(ref)).data();
     }
-    return doc.data();
+    return snap.data();
   } catch (err) {
     console.error('Erro ao buscar flow:', err.message);
     return { startNode: 'boas_vindas', nodes: {} };
@@ -40,25 +50,25 @@ export async function getFlow() {
 }
 
 export async function saveFlow(flowData) {
-  await db.collection('chatbot').doc('flow').set(flowData);
+  await setDoc(doc(db, 'chatbot', 'flow'), flowData);
   return flowData;
 }
 
 export async function saveNode(nodeId, nodeData) {
-  const ref = db.collection('chatbot').doc('flow');
-  const doc = await ref.get();
-  const flow = doc.exists ? doc.data() : { startNode: 'boas_vindas', nodes: {} };
+  const ref = doc(db, 'chatbot', 'flow');
+  const snap = await getDoc(ref);
+  const flow = snap.exists() ? snap.data() : { startNode: 'boas_vindas', nodes: {} };
   flow.nodes = flow.nodes || {};
   flow.nodes[nodeId] = { ...nodeData, id: nodeId, updatedAt: new Date().toISOString() };
-  await ref.set(flow);
+  await setDoc(ref, flow);
   return flow;
 }
 
 export async function deleteNode(nodeId) {
-  const ref = db.collection('chatbot').doc('flow');
-  const doc = await ref.get();
-  if (!doc.exists) return;
-  const flow = doc.data();
+  const ref = doc(db, 'chatbot', 'flow');
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  const flow = snap.data();
   delete flow.nodes[nodeId];
   // Remover referências ao nó deletado
   for (const node of Object.values(flow.nodes)) {
@@ -66,7 +76,7 @@ export async function deleteNode(nodeId) {
       node.options = node.options.filter((o) => o.next !== nodeId);
     }
   }
-  await ref.set(flow);
+  await setDoc(ref, flow);
   return flow;
 }
 
@@ -74,12 +84,13 @@ export async function deleteNode(nodeId) {
 
 export async function getSettings() {
   try {
-    const doc = await db.collection('chatbot').doc('settings').get();
-    if (!doc.exists) {
+    const ref = doc(db, 'chatbot', 'settings');
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
       await seedDefaultSettings();
-      return (await db.collection('chatbot').doc('settings').get()).data();
+      return (await getDoc(ref)).data();
     }
-    return doc.data();
+    return snap.data();
   } catch (err) {
     console.error('Erro ao buscar settings:', err.message);
     return { empresa: 'Empresa', startNode: 'boas_vindas', ativar_bot: true };
@@ -87,7 +98,7 @@ export async function getSettings() {
 }
 
 export async function updateSettings(settingsData) {
-  await db.collection('chatbot').doc('settings').set(settingsData, { merge: true });
+  await setDoc(doc(db, 'chatbot', 'settings'), settingsData, { merge: true });
   return settingsData;
 }
 
@@ -95,28 +106,40 @@ export async function updateSettings(settingsData) {
 
 export async function saveMessage(jid, message) {
   try {
-    const ref = db.collection('history').doc(jid.replace(/[/:]/g, '_'));
-    await ref.set(
-      {
+    const ref = doc(db, 'history', jid.replace(/[/:]/g, '_'));
+    const snap = await getDoc(ref);
+    const entry = { ...message, timestamp: new Date().toISOString() };
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        updatedAt: new Date().toISOString(),
+        messages: arrayUnion(entry),
+      });
+    } else {
+      await setDoc(ref, {
         jid,
         updatedAt: new Date().toISOString(),
-        messages: FieldValue.arrayUnion({ ...message, timestamp: new Date().toISOString() }),
-      },
-      { merge: true }
-    );
+        messages: [entry],
+      });
+    }
   } catch (err) {
     console.error('Erro ao salvar mensagem:', err.message);
   }
 }
 
-export async function getHistory(limit = 50) {
-  const snapshot = await db.collection('history').orderBy('updatedAt', 'desc').limit(limit).get();
-  return snapshot.docs.map((doc) => doc.data());
+export async function getHistory(limitCount = 50) {
+  const q = query(
+    collection(db, 'history'),
+    orderBy('updatedAt', 'desc'),
+    limit(limitCount)
+  );
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map((d) => d.data());
 }
 
 export async function getConversation(jid) {
-  const doc = await db.collection('history').doc(jid.replace(/[/:]/g, '_')).get();
-  return doc.exists ? doc.data() : null;
+  const ref = doc(db, 'history', jid.replace(/[/:]/g, '_'));
+  const snap = await getDoc(ref);
+  return snap.exists() ? snap.data() : null;
 }
 
 // ─── SEED DATA ────────────────────────────────────────────
@@ -278,7 +301,7 @@ async function seedDefaultFlow() {
     },
   };
 
-  await db.collection('chatbot').doc('flow').set(flow);
+  await setDoc(doc(db, 'chatbot', 'flow'), flow);
   console.log('✅ Flow padrão criado no Firebase');
 }
 
@@ -297,8 +320,8 @@ async function seedDefaultSettings() {
     createdAt: new Date().toISOString(),
   };
 
-  await db.collection('chatbot').doc('settings').set(settings);
+  await setDoc(doc(db, 'chatbot', 'settings'), settings);
   console.log('✅ Configurações padrão criadas no Firebase');
 }
 
-export { db };
+export { db, firebaseApp };
